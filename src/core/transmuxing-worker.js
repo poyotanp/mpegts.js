@@ -105,9 +105,11 @@ const TransmuxingWorker = function (self) {
             case 'switch_audio':
                 if (controller._demuxer instanceof TSDemuxer) {
                     if (e.data.param === 'primary') {
-                        controller._demuxer.preferred_secondary_audio = false;
+                        controller._demuxer.switchPrimaryAudio();
                     } else if (e.data.param === 'secondary') {
-                        controller._demuxer.preferred_secondary_audio = true;
+                        controller._demuxer.switchSecondaryAudio();
+                    } else if (typeof e.data.param === 'number' || e.data.param === null) {
+                        controller._demuxer.switchAudioIndex(e.data.param);
                     }
                 }
                 break;

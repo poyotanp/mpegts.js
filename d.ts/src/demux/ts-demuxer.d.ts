@@ -32,8 +32,16 @@ declare class TSDemuxer extends BaseDemuxer {
     private loas_previous_frame;
     private video_track_;
     private audio_track_;
+    private audio_streams_;
+    private selected_audio_pid_;
+    private committed_audio_codec_family_;
+    private last_audio_codec_guard_warning_;
     preferred_secondary_audio: boolean;
+    preferred_audio_index: number | null;
     constructor(probe_data: any, config: any);
+    switchPrimaryAudio(): void;
+    switchSecondaryAudio(): void;
+    switchAudioIndex(index: number | null): void;
     destroy(): void;
     static probe(buffer: ArrayBuffer): {
         needMoreData: boolean;
@@ -66,6 +74,10 @@ declare class TSDemuxer extends BaseDemuxer {
     private parsePES;
     private parsePAT;
     private parsePMT;
+    private applyPreferredAudioStream;
+    private clearCommonAudioPids;
+    private resetAudioParserState;
+    private getAudioCodecFamily;
     private parseSCTE35;
     private parseAV1Payload;
     private parseH264Payload;

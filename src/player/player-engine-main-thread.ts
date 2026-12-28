@@ -347,6 +347,10 @@ class PlayerEngineMainThread implements PlayerEngine {
         this._transmuxer!.switchSecondaryAudio();
     }
 
+    public switchAudioIndex(index: number | null): void {
+        this._transmuxer!.switchAudioIndex(index);
+    }
+
     public get mediaInfo(): MediaInfo {
         return Object.assign({}, this._media_info);
     }

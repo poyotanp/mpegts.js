@@ -136,6 +136,8 @@ const PlayerEngineWorker = (self: DedicatedWorkerGlobalScope) => {
                     transmuxer!.switchPrimaryAudio();
                 } else if (packet.audio_track === 'secondary') {
                     transmuxer!.switchSecondaryAudio();
+                } else if (typeof packet.audio_track === 'number' || packet.audio_track === null) {
+                    transmuxer!.switchAudioIndex(packet.audio_track);
                 }
                 break;
             }

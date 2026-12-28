@@ -31,6 +31,7 @@ export default interface PlayerEngine {
     seek(seconds: number): void;
     switchPrimaryAudio(): void;
     switchSecondaryAudio(): void;
+    switchAudioIndex(index: number | null): void;
     readonly mediaInfo: MediaInfo | undefined;
     readonly statisticsInfo: any | undefined;
 }

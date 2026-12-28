@@ -323,6 +323,16 @@ class PlayerEngineDedicatedThread implements PlayerEngine {
         } as WorkerCommandPacketSwitchAudio);
     }
 
+    public switchAudioIndex(index: number | null): void {
+        const normalized_index = (
+            typeof index === 'number' && Number.isInteger(index) && index >= 0 ? index : null
+        );
+        this._worker.postMessage({
+            cmd: 'switch_audio',
+            audio_track: normalized_index,
+        } as WorkerCommandPacketSwitchAudio);
+    }
+
     public get mediaInfo(): MediaInfo {
         return Object.assign({}, this._media_info);
     }

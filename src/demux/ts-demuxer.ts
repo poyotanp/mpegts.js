@@ -103,6 +103,11 @@ type AudioData = {
     codec: 'mp3';
     data: MP3Frame;
 }
+type AudioStreamEntry = {
+    stream_type: StreamType | 'opus';
+    pid: number;
+    opus_meta?: OpusAudioMetadata;
+}
 
 class TSDemuxer extends BaseDemuxer {
 
@@ -170,8 +175,14 @@ class TSDemuxer extends BaseDemuxer {
 
     private video_track_ = {type: 'video', id: 1, sequenceNumber: 0, samples: [] as any[], length: 0};
     private audio_track_ = {type: 'audio', id: 2, sequenceNumber: 0, samples: [] as any[], length: 0};
+    private audio_streams_: AudioStreamEntry[] = [];
+    private selected_audio_pid_: number | null = null;
+    // Audio codec family at the time the audio init segment was dispatched to MSE.
+    private committed_audio_codec_family_: string | null = null;
+    private last_audio_codec_guard_warning_: string | null = null;
 
     public preferred_secondary_audio = false;
+    public preferred_audio_index: number | null = null;
 
     public constructor(probe_data: any, config: any) {
         super();
@@ -179,6 +190,32 @@ class TSDemuxer extends BaseDemuxer {
         this.ts_packet_size_ = probe_data.ts_packet_size;
         this.sync_offset_ = probe_data.sync_offset;
         this.config_ = config;
+    }
+
+    public switchPrimaryAudio(): void {
+        this.preferred_secondary_audio = false;
+        this.preferred_audio_index = null;
+        if (this.pmt_ !== undefined) {
+            this.applyPreferredAudioStream(this.pmt_);
+        }
+    }
+
+    public switchSecondaryAudio(): void {
+        this.preferred_secondary_audio = true;
+        this.preferred_audio_index = null;
+        if (this.pmt_ !== undefined) {
+            this.applyPreferredAudioStream(this.pmt_);
+        }
+    }
+
+    public switchAudioIndex(index: number | null): void {
+        this.preferred_audio_index = (
+            typeof index === 'number' && Number.isInteger(index) && index >= 0 ? index : null
+        );
+        this.preferred_secondary_audio = false;
+        if (this.pmt_ !== undefined) {
+            this.applyPreferredAudioStream(this.pmt_);
+        }
     }
 
     public destroy() {
@@ -194,6 +231,10 @@ class TSDemuxer extends BaseDemuxer {
 
         this.video_track_ = null!;
         this.audio_track_ = null!;
+        this.audio_streams_ = [];
+        this.selected_audio_pid_ = null;
+        this.committed_audio_codec_family_ = null;
+        this.last_audio_codec_guard_warning_ = null;
 
         super.destroy();
     }
@@ -793,6 +834,7 @@ class TSDemuxer extends BaseDemuxer {
 
         const info_start_index = 12 + program_info_length;
         const info_bytes = section_length - 9 - program_info_length - 4;
+        const audio_streams: AudioStreamEntry[] = [];
 
         for (let i = info_start_index; i < info_start_index + info_bytes; ) {
             const stream_type = data[i] as StreamType;
@@ -802,26 +844,37 @@ class TSDemuxer extends BaseDemuxer {
             pmt.pid_stream_type[elementary_PID] = stream_type;
 
             const already_has_video =  pmt.common_pids.h264 || pmt.common_pids.h265;
-            const already_has_audio = pmt.common_pids.adts_aac || pmt.common_pids.loas_aac || pmt.common_pids.ac3 || pmt.common_pids.eac3 || pmt.common_pids.opus || pmt.common_pids.mp3;
 
             if (stream_type === StreamType.kH264 && !already_has_video) {
                 pmt.common_pids.h264 = elementary_PID;
             } else if (stream_type === StreamType.kH265 && !already_has_video) {
                 pmt.common_pids.h265 = elementary_PID;
-            } else if (stream_type === StreamType.kADTSAAC && (!already_has_audio || this.preferred_secondary_audio)) {
-                pmt.common_pids.adts_aac = elementary_PID;
-            } else if (stream_type === StreamType.kLOASAAC && (!already_has_audio || this.preferred_secondary_audio)) {
-                pmt.common_pids.loas_aac = elementary_PID;
-            } else if (stream_type === StreamType.kAC3 && (!already_has_audio || this.preferred_secondary_audio)) {
-                pmt.common_pids.ac3 = elementary_PID; // ATSC AC-3
-            } else if (stream_type === StreamType.kEAC3 && (!already_has_audio || this.preferred_secondary_audio)) {
-                pmt.common_pids.eac3 = elementary_PID; // ATSC EAC-3
-            } else if ((stream_type === StreamType.kMPEG1Audio || stream_type === StreamType.kMPEG2Audio) &&
-                       (!already_has_audio || this.preferred_secondary_audio)) {
-                pmt.common_pids.mp3 = elementary_PID;
+            } else if (stream_type === StreamType.kADTSAAC
+                    || stream_type === StreamType.kLOASAAC
+                    || stream_type === StreamType.kAC3
+                    || stream_type === StreamType.kEAC3
+                    || stream_type === StreamType.kMPEG1Audio
+                    || stream_type === StreamType.kMPEG2Audio) {
+                audio_streams.push({
+                    stream_type: stream_type,
+                    pid: elementary_PID
+                });
             } else if (stream_type === StreamType.kPESPrivateData) {
-                pmt.pes_private_data_pids[elementary_PID] = true;
+                let is_opus_stream = false;
+                let opus_meta: OpusAudioMetadata | undefined;
                 if (ES_info_length > 0) {
+                    // Look ahead for the registration descriptor so descriptor order does not matter.
+                    for (let offset = i + 5; offset + 2 <= i + 5 + ES_info_length; ) {
+                        const tag = data[offset + 0];
+                        const length = data[offset + 1];
+                        if (tag === 0x05 && length >= 4
+                                && String.fromCharCode(... Array.from(data.subarray(offset + 2, offset + 6))) === 'Opus') {
+                            is_opus_stream = true;
+                            break;
+                        }
+                        offset += 2 + length;
+                    }
+
                     // parse descriptor for PES private data
                     for (let offset = i + 5; offset < i + 5 + ES_info_length; ) {
                         const tag = data[offset + 0];
@@ -838,13 +891,11 @@ class TSDemuxer extends BaseDemuxer {
                             } */
                             else if (registration === 'AV01') {
                                 pmt.common_pids.av1 = elementary_PID;
-                            } else if (registration === 'Opus') {
-                                pmt.common_pids.opus = elementary_PID;
                             } else if (registration === 'KLVA') {
                                 pmt.asynchronous_klv_pids[elementary_PID] = true;
                             }
                         } else if (tag === 0x7F) {  // DVB extension descriptor
-                            if (elementary_PID === pmt.common_pids.opus) {
+                            if (is_opus_stream) {
                                 const ext_desc_tag = data[offset + 2];
                                 let channel_config_code: number | null = null;
                                 if (ext_desc_tag === 0x80) { // User defined (provisional Opus)
@@ -856,24 +907,12 @@ class TSDemuxer extends BaseDemuxer {
                                     continue;
                                 }
 
-                                const meta = {
+                                opus_meta = {
                                     codec: 'opus',
                                     channel_count: (channel_config_code & 0x0F) === 0 ? 2 : (channel_config_code & 0x0F),
                                     channel_config_code,
                                     sample_rate: 48000
                                 } as const;
-                                const sample = {
-                                    codec: 'opus',
-                                    meta
-                                } as const;
-
-                                if (this.audio_init_segment_dispatched_ == false || this.detectAudioMetadataChange(sample)) {
-                                    this.audio_metadata_ = meta;
-                                    // flush stashed frames before notify new AudioSpecificConfig
-                                    this.dispatchAudioMediaSegment(true);
-                                    // notify new AAC AudioSpecificConfig
-                                    this.dispatchAudioInitSegment(sample);
-                                }
                             }
                         } else if (tag === 0x80) {
                             if (elementary_PID === pmt.common_pids.av1) {
@@ -886,6 +925,15 @@ class TSDemuxer extends BaseDemuxer {
                     // provide descriptor for PES private data via callback
                     const descriptors = data.subarray(i + 5, i + 5 + ES_info_length);
                     this.dispatchPESPrivateDataDescriptor(elementary_PID, stream_type, descriptors);
+                }
+                if (is_opus_stream) {
+                    audio_streams.push({
+                        stream_type: 'opus',
+                        pid: elementary_PID,
+                        opus_meta: opus_meta
+                    });
+                } else {
+                    pmt.pes_private_data_pids[elementary_PID] = true;
                 }
             } else if (stream_type === StreamType.kMetadata) {
                 if (ES_info_length > 0) {
@@ -943,13 +991,167 @@ class TSDemuxer extends BaseDemuxer {
             if (this.pmt_ == undefined) {
                 Log.v(this.TAG, `Parsed first PMT: ${JSON.stringify(pmt)}`);
             }
+            this.audio_streams_ = audio_streams;
             this.pmt_ = pmt;
+            this.applyPreferredAudioStream(pmt);
             if (pmt.common_pids.h264 || pmt.common_pids.h265 || pmt.common_pids.av1) {
                 this.has_video_ = true;
             }
             if (pmt.common_pids.adts_aac || pmt.common_pids.loas_aac || pmt.common_pids.ac3 || pmt.common_pids.opus || pmt.common_pids.mp3) {
                 this.has_audio_ = true;
             }
+        }
+    }
+
+    private applyPreferredAudioStream(pmt: PMT): void {
+        if (this.audio_streams_.length === 0) {
+            this.selected_audio_pid_ = null;
+            this.resetAudioParserState();
+            return;
+        }
+
+        // Use the explicit audio index when set, falling back to the primary audio when out of range.
+        // Keep the explicit index so it applies again when a later PMT restores the track.
+        // Otherwise keep the existing primary/secondary selection, with secondary as the second audio track.
+        let audio_index = 0;
+        let requested_was_valid = false;
+        if (this.preferred_audio_index !== null) {
+            if (this.preferred_audio_index < this.audio_streams_.length) {
+                audio_index = this.preferred_audio_index;
+                requested_was_valid = true;
+            }
+        } else if (this.preferred_secondary_audio) {
+            if (this.audio_streams_.length > 1) {
+                audio_index = 1;
+                requested_was_valid = true;
+            }
+        }
+
+        // MSEPlayer cannot replace an existing SourceBuffer when the audio codec changes.
+        // Compare with the committed codec even if the current PID disappeared or a PMT without audio arrived.
+        if (this.committed_audio_codec_family_ !== null) {
+            const requested = this.audio_streams_[audio_index];
+            if (this.getAudioCodecFamily(requested.stream_type) !== this.committed_audio_codec_family_) {
+                // Prefer the current stream, then the first stream with the committed codec.
+                let fallback_index = this.audio_streams_.findIndex((stream) =>
+                    stream.pid === this.selected_audio_pid_
+                    && this.getAudioCodecFamily(stream.stream_type) === this.committed_audio_codec_family_
+                );
+                if (fallback_index < 0) {
+                    fallback_index = this.audio_streams_.findIndex((stream) =>
+                        this.getAudioCodecFamily(stream.stream_type) === this.committed_audio_codec_family_
+                    );
+                }
+
+                const warning_key = `${this.committed_audio_codec_family_}:${requested.stream_type}:${requested.pid}`;
+                if (this.last_audio_codec_guard_warning_ !== warning_key) {
+                    Log.w(this.TAG, 'Audio codec change is not supported by MSEPlayer. Keeping the committed audio codec.');
+                    this.last_audio_codec_guard_warning_ = warning_key;
+                }
+
+                if (fallback_index < 0) {
+                    // No track with the committed codec is available. Leave audio unselected until one returns.
+                    this.clearCommonAudioPids(pmt);
+                    this.selected_audio_pid_ = null;
+                    this.resetAudioParserState();
+                    if (requested_was_valid) {
+                        this.preferred_secondary_audio = false;
+                        this.preferred_audio_index = null;
+                    }
+                    return;
+                }
+                audio_index = fallback_index;
+
+                // Replace the rejected explicit request with the selected fallback so it does not
+                // suddenly switch or warn repeatedly on later PMTs.
+                if (requested_was_valid) {
+                    this.preferred_secondary_audio = false;
+                    this.preferred_audio_index = fallback_index === 0 ? null : fallback_index;
+                }
+            } else {
+                this.last_audio_codec_guard_warning_ = null;
+            }
+        }
+
+        const selected = this.audio_streams_[audio_index];
+        this.clearCommonAudioPids(pmt);
+
+        switch (selected.stream_type) {
+            case StreamType.kADTSAAC:
+                pmt.common_pids.adts_aac = selected.pid;
+                break;
+            case StreamType.kLOASAAC:
+                pmt.common_pids.loas_aac = selected.pid;
+                break;
+            case StreamType.kAC3:
+                pmt.common_pids.ac3 = selected.pid;
+                break;
+            case StreamType.kEAC3:
+                pmt.common_pids.eac3 = selected.pid;
+                break;
+            case 'opus':
+                pmt.common_pids.opus = selected.pid;
+                break;
+            case StreamType.kMPEG1Audio:
+            case StreamType.kMPEG2Audio:
+                pmt.common_pids.mp3 = selected.pid;
+                break;
+        }
+
+        // Opus metadata comes from the PMT descriptor instead of a PES frame.
+        // Dispatch its init segment only when Opus is the selected audio track.
+        // This commits the Opus codec while parsing the PMT, so switching to another codec is rejected afterwards.
+        if (selected.stream_type === 'opus' && selected.opus_meta !== undefined) {
+            const sample = {
+                codec: 'opus',
+                meta: selected.opus_meta
+            } as const;
+            if (this.audio_init_segment_dispatched_ == false || this.detectAudioMetadataChange(sample)) {
+                this.audio_metadata_ = selected.opus_meta;
+                // flush stashed frames before notify new AudioSpecificConfig
+                this.dispatchAudioMediaSegment(true);
+                // notify new Opus AudioSpecificConfig
+                this.dispatchAudioInitSegment(sample);
+            }
+        }
+
+        if (this.selected_audio_pid_ !== null && this.selected_audio_pid_ !== selected.pid) {
+            this.resetAudioParserState();
+        }
+        this.selected_audio_pid_ = selected.pid;
+    }
+
+    private clearCommonAudioPids(pmt: PMT): void {
+        pmt.common_pids.adts_aac = undefined;
+        pmt.common_pids.loas_aac = undefined;
+        pmt.common_pids.ac3 = undefined;
+        pmt.common_pids.eac3 = undefined;
+        pmt.common_pids.opus = undefined;
+        pmt.common_pids.mp3 = undefined;
+    }
+
+    private resetAudioParserState(): void {
+        this.aac_last_incomplete_data_ = null;
+        this.mp3_last_incomplete_data_ = null;
+        this.loas_previous_frame = null;
+    }
+
+    private getAudioCodecFamily(stream_type: StreamType | 'opus'): string {
+        switch (stream_type) {
+            case StreamType.kADTSAAC:
+            case StreamType.kLOASAAC:
+                return 'aac';
+            case StreamType.kAC3:
+                return 'ac-3';
+            case StreamType.kEAC3:
+                return 'ec-3';
+            case StreamType.kMPEG1Audio:
+            case StreamType.kMPEG2Audio:
+                return 'mp3';
+            case 'opus':
+                return 'opus';
+            default:
+                return String(stream_type);
         }
     }
 
@@ -2036,6 +2238,9 @@ class TSDemuxer extends BaseDemuxer {
 
         this.onTrackMetadata!('audio', meta);
         this.audio_init_segment_dispatched_ = true;
+        if (this.audio_metadata_.codec !== undefined) {
+            this.committed_audio_codec_family_ = this.audio_metadata_.codec;
+        }
 
         // notify new MediaInfo
         const mi = this.media_info_;

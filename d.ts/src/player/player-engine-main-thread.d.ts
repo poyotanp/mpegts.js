@@ -33,6 +33,7 @@ declare class PlayerEngineMainThread implements PlayerEngine {
     seek(seconds: number): void;
     switchPrimaryAudio(): void;
     switchSecondaryAudio(): void;
+    switchAudioIndex(index: number | null): void;
     get mediaInfo(): MediaInfo;
     get statisticsInfo(): any;
     private _onMSESourceOpen;

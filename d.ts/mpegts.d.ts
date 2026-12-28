@@ -401,6 +401,16 @@ declare namespace Mpegts {
     interface MSEPlayer extends Player {
         switchPrimaryAudio(): void;
         switchSecondaryAudio(): void;
+        /**
+         * Switch to the audio stream at the given zero-based index in the PMT order.
+         * Pass null to return to the primary audio.
+         * An out-of-range index plays the primary audio and is remembered until a later PMT provides that index.
+         * Changing to a stream whose codec family differs from the already initialized audio is not supported
+         * by MSEPlayer; the current audio track is kept instead. AAC configuration changes that alter the MSE
+         * codec string are not supported either. Because an Opus init segment is emitted while parsing the PMT,
+         * switching from an Opus primary stream to a different codec after PMT parsing is also rejected.
+         */
+        switchAudioIndex(index: number | null): void;
         mediaInfo: MSEPlayerMediaInfo;
         statisticsInfo: MSEPlayerStatisticsInfo;
     }

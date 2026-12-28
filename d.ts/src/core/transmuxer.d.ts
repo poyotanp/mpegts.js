@@ -21,6 +21,13 @@ declare class Transmuxer {
     resume(): void;
     switchPrimaryAudio(): void;
     switchSecondaryAudio(): void;
+    /**
+     * Switch to the audio stream at the given zero-based index in the PMT order.
+     * Passing null returns to the primary audio. An out-of-range index plays the primary audio
+     * and is remembered until a later PMT provides that index.
+     * @param {number | null} index
+     */
+    switchAudioIndex(index: number | null): void;
     _onInitSegment(type: any, initSegment: any): void;
     _onMediaSegment(type: any, mediaSegment: any): void;
     _onLoadingComplete(): void;

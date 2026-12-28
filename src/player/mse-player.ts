@@ -102,6 +102,10 @@ class MSEPlayer {
         this._player_engine.switchSecondaryAudio();
     }
 
+    public switchAudioIndex(index: number | null): void {
+        this._player_engine.switchAudioIndex(index);
+    }
+
     public get type(): string {
         return this._type;
     }

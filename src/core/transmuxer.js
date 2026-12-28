@@ -150,7 +150,7 @@ class Transmuxer {
             this._worker.postMessage({cmd: 'switch_audio', param: 'primary'});
         } else {
             if (this._controller._demuxer instanceof TSDemuxer) {
-                this._controller._demuxer.preferred_secondary_audio = false;
+                this._controller._demuxer.switchPrimaryAudio();
             }
         }
     }
@@ -160,7 +160,27 @@ class Transmuxer {
             this._worker.postMessage({cmd: 'switch_audio', param: 'secondary'});
         } else {
             if (this._controller._demuxer instanceof TSDemuxer) {
-                this._controller._demuxer.preferred_secondary_audio = true;
+                this._controller._demuxer.switchSecondaryAudio();
+            }
+        }
+    }
+
+    /**
+     * Switch to the audio stream at the given zero-based index in the PMT order.
+     * Passing null returns to the primary audio. An out-of-range index plays the primary audio
+     * and is remembered until a later PMT provides that index.
+     * @param {number | null} index
+     */
+    switchAudioIndex(index) {
+        // Normalize invalid values here so the main thread and worker paths behave the same.
+        const normalized_index = (
+            typeof index === 'number' && Number.isInteger(index) && index >= 0 ? index : null
+        );
+        if (this._worker) {
+            this._worker.postMessage({cmd: 'switch_audio', param: normalized_index});
+        } else {
+            if (this._controller._demuxer instanceof TSDemuxer) {
+                this._controller._demuxer.switchAudioIndex(normalized_index);
             }
         }
     }
